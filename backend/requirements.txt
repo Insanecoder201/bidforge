@@ -1,0 +1,44 @@
+# Core Web Framework
+fastapi==0.136.3
+uvicorn[standard]==0.49.0
+pydantic-settings==2.14.1
+python-multipart==0.0.32
+starlette==1.2.1
+httpx==0.28.1
+python-dotenv==1.2.2
+
+# Persistence & Migrations
+sqlalchemy==2.0.50
+alembic==1.18.4
+aiosqlite==0.22.1
+
+# Vector DB & Hybrid RAG
+chromadb==1.5.9
+rank-bm25==0.2.2
+sentence-transformers==5.5.1
+tiktoken==0.13.0
+
+# LLM & LangGraph Orchestration
+openai==2.41.0
+langgraph==1.2.4
+langgraph-checkpoint-sqlite==3.1.0
+langchain-core==1.4.1
+langchain-openai==1.2.2
+langchain-google-genai==4.2.4
+
+# Document Parsing
+pdfplumber==0.11.9
+pymupdf==1.27.2.3
+python-docx==1.2.0
+openpyxl==3.1.5
+
+# Local PII / NDA Scrubbing & Encryption (Zero cloud leakage)
+spacy>=3.7.0
+presidio-analyzer>=2.2.35
+phonenumbers>=8.13.0
+cryptography==48.0.0
+
+# Tool Integration (MCP) & Seed Data
+fastmcp==3.4.2
+mcp==1.27.2
+faker>=25.0.0

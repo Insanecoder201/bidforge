@@ -1,2 +1,3 @@
-# bidgforge 
-projects related to agentic ai
+# BidForge
+
+AI-Driven RFP Analyzer & Bid Estimator.
