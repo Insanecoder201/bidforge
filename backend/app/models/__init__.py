@@ -9,8 +9,25 @@ from app.models.enums import (
     RiskStatus,
     SyncStatus,
 )
+from app.models.observability import (
+    ErrorLog,
+    EvalResult,
+    GuardrailLog,
+    LatencyLog,
+    Metric,
+    QualityLog,
+    RetrievalLog,
+)
 from app.models.pii import PIIDetection, PIIIngestionLog
+from app.models.reference import (
+    ApprovedArchitecture,
+    Consultant,
+    ConsultantSkill,
+    HistoricalBidOutcome,
+    Skill,
+)
 from app.models.risk import RiskClarification
+from app.models.wbs import WorkBreakdownEpic, WorkBreakdownTask
 
 __all__ = [
     "Base",
@@ -28,4 +45,18 @@ __all__ = [
     "PIIDetection",
     "PIIIngestionLog",
     "RiskClarification",
+    "Consultant",
+    "Skill",
+    "ConsultantSkill",
+    "ApprovedArchitecture",
+    "HistoricalBidOutcome",
+    "WorkBreakdownEpic",
+    "WorkBreakdownTask",
+    "Metric",
+    "LatencyLog",
+    "ErrorLog",
+    "QualityLog",
+    "RetrievalLog",
+    "GuardrailLog",
+    "EvalResult",
 ]
