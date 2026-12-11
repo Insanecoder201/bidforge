@@ -113,3 +113,24 @@ class ChromaAdapter(VectorStoreAdapter):
         if col.count() == 0:
             return {"ids": [], "documents": [], "metadatas": []}
         return col.get(include=["documents", "metadatas"])
+
+
+    def exists(self, bid_project_id: str) -> bool:
+        """Check if a collection exists on disk without creating an empty one."""
+        target = self._collection_name(bid_project_id)
+        return any(c.name == target for c in self._get_client().list_collections())
+
+    def count(self, bid_project_id: str) -> int:
+        """Return number of indexed chunks for a bid project (0 if absent)."""
+        if not self.exists(bid_project_id):
+            return 0
+        return self._collection(bid_project_id).count()
+
+    def delete(self, bid_project_id: str) -> None:
+        """Delete a bid project's vector collection (no-op if already absent)."""
+        if not self.exists(bid_project_id):
+            return
+        self._get_client().delete_collection(name=self._collection_name(bid_project_id))
+
+
+vector_store = ChromaAdapter()
