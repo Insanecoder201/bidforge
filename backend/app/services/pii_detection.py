@@ -7,6 +7,7 @@ Replaces cloud LLM filter with:
   4. Fernet symmetric encryption at rest + offset-exact redaction
 """
 
+import asyncio
 from dataclasses import dataclass
 from functools import lru_cache
 import re
@@ -203,27 +204,82 @@ _METHOD_PRIORITY: dict[str, int] = {
 
 
 def _remove_overlaps(spans: list[PIISpan]) -> list[PIISpan]:
-    """Deduplicate overlapping spans by priority, then assign sequential [TYPE_N] tokens."""
-    sorted_spans = sorted(
+    """Resolve overlapping spans by priority/confidence, then number left-to-right."""
+    by_priority = sorted(
         spans,
         key=lambda s: (
-            s.start,
             _METHOD_PRIORITY.get(s.method, 99),
             -s.confidence,
             -(s.end - s.start),
+            s.start,
         ),
     )
 
     kept: list[PIISpan] = []
-    last_end = -1
-    counters: dict[str, int] = {}
-
-    for span in sorted_spans:
-        if span.start < last_end:
+    for span in by_priority:
+        if any(span.start < k.end and span.end > k.start for k in kept):
             continue
+        kept.append(span)
+
+    # Sort winning spans in reading order before assigning [TYPE_1], [TYPE_2]...
+    kept.sort(key=lambda s: s.start)
+    counters: dict[str, int] = {}
+    for span in kept:
         counters[span.pii_type] = counters.get(span.pii_type, 0) + 1
         span.replacement = f"[{span.pii_type}_{counters[span.pii_type]}]"
-        kept.append(span)
-        last_end = span.end
 
     return kept
+
+
+def detect_pii(text: str) -> list[PIISpan]:
+    """Run all 4 local PII/NDA recognizers and return deduplicated, ordered spans."""
+    if not settings.pii_detection_enabled or not text:
+        return []
+
+    spans: list[PIISpan] = []
+    spans.extend(_detect_regex(text))
+    spans.extend(_detect_phones(text))
+    spans.extend(_detect_header_kv(text))
+    spans.extend(_detect_presidio(text))
+    return _remove_overlaps(spans)
+
+
+async def detect_pii_async(text: str) -> list[PIISpan]:
+    """Run CPU-bound Presidio/spaCy PII detection off FastAPI's async event loop."""
+    return await asyncio.to_thread(detect_pii, text)
+
+
+def _get_fernet():
+    """Return a Fernet instance if PII_ENCRYPTION_KEY is configured, else None."""
+    key = settings.pii_encryption_key
+    if not key:
+        return None
+    from cryptography.fernet import Fernet
+
+    return Fernet(key.encode())
+
+
+def encrypt_original(text: str) -> str:
+    """Fernet-encrypt raw PII text before persisting to SQLite."""
+    f = _get_fernet()
+    if f is None:
+        return text
+    return f.encrypt(text.encode("utf-8")).decode("utf-8")
+
+
+def decrypt_original(ciphertext: str) -> str:
+    """Decrypt Fernet ciphertext back to plaintext for authorized PM review."""
+    f = _get_fernet()
+    if f is None:
+        return ciphertext
+    return f.decrypt(ciphertext.encode("utf-8")).decode("utf-8")
+
+
+def apply_redactions(text: str, spans: list[PIISpan]) -> str:
+    """Replace confirmed PII spans in reverse offset order so earlier indices never shift."""
+    if not spans:
+        return text
+    result = text
+    for span in sorted(spans, key=lambda s: s.start, reverse=True):
+        result = result[: span.start] + span.replacement + result[span.end :]
+    return result
