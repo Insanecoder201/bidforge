@@ -34,4 +34,7 @@ async def embed_and_store(chunks: list[Chunk]) -> int:
         documents,
         metadatas,
     )
+    from app.services.rag import invalidate_bm25
+
+    invalidate_bm25(bid_project_id)
     return len(chunks)
