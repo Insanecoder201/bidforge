@@ -41,7 +41,7 @@ async def classify(
         ])
     except Exception:
         return
-
+# test
     if (
         not verdict.in_domain
         and verdict.confidence >= settings.domain_classifier_confidence_threshold
