@@ -96,12 +96,16 @@ async def classify_llm(
 
     try:
         from langchain_core.messages import HumanMessage
-        from app.services.llm_factory import get_fast_llm
+        from app.services.llm_factory import get_fast_llm, invoke_structured
 
-        llm = get_fast_llm().with_structured_output(_InjectionVerdict)
-        verdict: _InjectionVerdict = await llm.ainvoke([
-            HumanMessage(content=_SEMANTIC_PROMPT.format(text=text))
-        ])
+        verdict = await invoke_structured(
+            get_fast_llm(),
+            _InjectionVerdict,
+            [HumanMessage(content=_SEMANTIC_PROMPT.format(text=text))],
+            bid_project_id=bid_project_id,
+            phase="phase_2",
+            model_name=settings.fast_llm_model,
+        )
 
         if (
             verdict.is_injection

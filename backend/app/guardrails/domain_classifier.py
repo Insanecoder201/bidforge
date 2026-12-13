@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from app.config import settings
 from app.guardrails import log_guardrail
-from app.services.llm_factory import get_fast_llm
+from app.services.llm_factory import get_fast_llm, invoke_structured
 
 
 class _DomainVerdict(BaseModel):
@@ -35,10 +35,14 @@ async def classify(
         return
 
     try:
-        llm = get_fast_llm().with_structured_output(_DomainVerdict)
-        verdict: _DomainVerdict = await llm.ainvoke([
-            HumanMessage(content=_DOMAIN_PROMPT.format(message=message))
-        ])
+        verdict = await invoke_structured(
+            get_fast_llm(),
+            _DomainVerdict,
+            [HumanMessage(content=_DOMAIN_PROMPT.format(message=message))],
+            bid_project_id=bid_project_id,
+            phase="phase_2",
+            model_name=settings.fast_llm_model,
+        )
     except Exception:
         return
 # test

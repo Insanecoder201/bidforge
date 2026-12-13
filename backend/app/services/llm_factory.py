@@ -67,3 +67,38 @@ def get_fast_llm() -> BaseChatModel:
         settings.fast_llm_model,
         streaming=False,
     )
+
+
+from typing import TypeVar
+
+from pydantic import BaseModel
+
+_T = TypeVar("_T", bound=BaseModel)
+
+
+async def invoke_structured(
+    llm: BaseChatModel,
+    schema: type[_T],
+    messages: list,
+    *,
+    bid_project_id: int | str | None = None,
+    phase: str = "phase_2",
+    model_name: str | None = None,
+) -> _T:
+    """Invoke an LLM with structured output (include_raw=True) and record exact tokens."""
+    from app.services.metrics_tracker import extract_token_usage, record_tokens
+
+    structured = llm.with_structured_output(schema, include_raw=True)
+    res: dict = await structured.ainvoke(messages)
+
+    raw_msg = res.get("raw")
+    if raw_msg is not None and bid_project_id is not None and str(bid_project_id).isdigit():
+        inp, out = extract_token_usage(raw_msg)
+        if inp or out:
+            resolved_model = model_name or getattr(llm, "model_name", None) or settings.fast_llm_model
+            record_tokens(int(bid_project_id), phase, resolved_model, inp, out)
+
+    parsed = res.get("parsed")
+    if parsed is None:
+        raise ValueError(f"Structured output parsing failed: {res.get('parsing_error')}")
+    return parsed
