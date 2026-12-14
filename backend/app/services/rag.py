@@ -177,29 +177,41 @@ def _diversify_by_section(chunks: list[dict], max_per_section: int = 3) -> list[
 
 
 def _rerank_sync(
-    query: str,
+    queries: str | list[str],
     chunks: list[dict],
     top_n: int = 4,
 ) -> tuple[list[dict], list[float]]:
-    """Score (query, chunk) pairs with local BERT cross-encoder and return top_n."""
+    """Score (sub_query, chunk) pairs with local BERT cross-encoder; keep max score per chunk."""
     if not chunks:
         return [], []
+    query_list = [queries] if isinstance(queries, str) else [q for q in queries if q.strip()]
+    if not query_list:
+        return [], []
+
     reranker = _get_reranker()
-    pairs: list[tuple[str, str]] = [(query, c["text"]) for c in chunks]
+    pairs: list[tuple[str, str]] = [
+        (q, c["text"]) for c in chunks for q in query_list
+    ]
     raw_scores = reranker.predict(pairs)  # type: ignore[arg-type]
-    # Convert numpy float32 values to native Python floats for JSON/SQLite safety
-    scores = [float(s) for s in raw_scores]
-    ranked = sorted(zip(scores, chunks), key=lambda x: x[0], reverse=True)
-    return [c for _, c in ranked[:top_n]], scores
+
+    # Collapse (n_chunks * n_queries) scores into max logit per chunk
+    n_q = len(query_list)
+    chunk_scores: list[float] = []
+    for i in range(len(chunks)):
+        chunk_slice = raw_scores[i * n_q : (i + 1) * n_q]
+        chunk_scores.append(float(max(chunk_slice)))
+
+    ranked = sorted(zip(chunk_scores, chunks), key=lambda x: x[0], reverse=True)
+    return [c for _, c in ranked[:top_n]], chunk_scores
 
 
 async def rerank(
-    query: str,
+    queries: str | list[str],
     chunks: list[dict],
     top_n: int = 4,
 ) -> tuple[list[dict], list[float]]:
     """Run CPU-bound BERT cross-encoder inference off FastAPI's async event loop."""
-    return await asyncio.to_thread(_rerank_sync, query, chunks, top_n)
+    return await asyncio.to_thread(_rerank_sync, queries, chunks, top_n)
 
 
 async def retrieve(
@@ -221,5 +233,5 @@ async def retrieve(
     )
     candidates = await retrieve_hybrid(bid_project_id, queries, top_k=top_k)
     candidates = _diversify_by_section(candidates, max_per_section=max(2, top_n - 1))
-    chunks, scores = await rerank(query, candidates, top_n=top_n)
+    chunks, scores = await rerank(queries, candidates, top_n=top_n)
     return chunks, scores, len(candidates)
