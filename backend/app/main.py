@@ -6,6 +6,7 @@ from app.config import settings
 from app.routers.bids import router as bids_router
 from app.routers.chat import router as chat_router
 from app.routers.documents import router as documents_router
+from app.routers.responses import router as responses_router
 from app.services.metrics_tracker import CostBudgetExceededError
 
 app = FastAPI(
@@ -31,6 +32,7 @@ app.add_middleware(
 app.include_router(bids_router, prefix="/api/v1")
 app.include_router(documents_router, prefix="/api/v1")
 app.include_router(chat_router, prefix="/api/v1")
+app.include_router(responses_router, prefix="/api/v1")
 
 
 @app.exception_handler(CostBudgetExceededError)
