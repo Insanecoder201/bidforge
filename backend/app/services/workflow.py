@@ -323,3 +323,327 @@ async def _phase_5_staffing_node(state: BidState) -> dict[str, Any]:
     ps = dict(state.get("phase_status") or {})
     ps["phase_5"] = "complete"
     return {"phase_status": ps, "staffing": staffing}
+
+
+class _WorkstreamEstimate(BaseModel):
+    title: str
+    category: str = Field(description="e.g. backend, frontend, infra, security, data")
+    raw_hours: float = Field(gt=0)
+    story_points: int = Field(ge=1, le=55)
+    rationale: str
+
+
+class _EstimationOut(BaseModel):
+    workstreams: list[_WorkstreamEstimate] = Field(min_length=1, max_length=20)
+    assumptions: list[str] = Field(default_factory=list)
+
+
+@with_retry()
+async def _phase_6_estimation_node(state: BidState) -> dict[str, Any]:
+    """Phase 6: LLM effort estimation + deterministic calibration + USD bid pricing."""
+    _require_phase_complete(state, 6)
+    t0 = time.monotonic()
+    bid_id = int(state["bid_project_id"])
+    enforce_cost_budget(bid_id)
+
+    deliverables = state.get("deliverables") or []
+    arch = state.get("architecture") or {}
+    staffing = state.get("staffing") or {}
+
+    prompt = (
+        "You are a Principal Delivery Estimator. Estimate effort in raw engineering hours and "
+        "story points for each deliverable based on this architecture and team.\n\n"
+        f"Deliverables: {deliverables}\n\n"
+        f"Architecture: {arch}\n\n"
+        f"Staffed Team: {staffing.get('members') or []}"
+    )
+
+    parsed = await invoke_structured(
+        get_llm(),
+        _EstimationOut,
+        [HumanMessage(content=prompt)],
+        bid_project_id=bid_id,
+        phase="phase_6",
+        model_name=settings.main_llm_model,
+    )
+
+    with SessionLocal() as db:
+        bid = db.query(BidProject).filter(BidProject.id == bid_id).first()
+        domain = bid.domain if bid else None
+        cal = get_calibration(db, domain=domain, metric="hours")
+
+    factor = cal["factor"]
+    # Compute allocation-weighted blended hourly rate from Phase 5 staffed team
+    members = staffing.get("members") or []
+    total_alloc = sum(m.get("allocation_pct", 50) for m in members)
+    if members and total_alloc > 0:
+        blended_rate = sum(
+            m.get("hourly_rate_usd", 150.0) * m.get("allocation_pct", 50)
+            for m in members
+        ) / total_alloc
+    else:
+        blended_rate = 150.0
+
+    calibrated_items: list[dict] = []
+    raw_total_hours = 0.0
+    total_hours = 0.0
+    total_points = 0
+
+    for ws in parsed.workstreams:
+        cal_hrs = round(ws.raw_hours * factor, 1)
+        cal_pts = round(ws.story_points * factor)
+        raw_total_hours += ws.raw_hours
+        total_hours += cal_hrs
+        total_points += cal_pts
+        calibrated_items.append(
+            {
+                "title": ws.title,
+                "category": ws.category,
+                "raw_hours": round(ws.raw_hours, 1),
+                "calibrated_hours": cal_hrs,
+                "story_points": cal_pts,
+                "confidence_low_hrs": round(cal_hrs * 0.85, 1),
+                "confidence_high_hrs": round(cal_hrs * 1.20, 1),
+                "rationale": ws.rationale,
+            }
+        )
+
+    estimates = {
+        "workstreams": calibrated_items,
+        "raw_total_hours": round(raw_total_hours, 1),
+        "total_hours": round(total_hours, 1),
+        "total_points": total_points,
+        "blended_hourly_rate_usd": round(blended_rate, 2),
+        "estimated_bid_usd": round(total_hours * blended_rate, 2),
+        "calibration_factor": factor,
+        "calibration_samples": cal["samples"],
+        "calibration_bucket": cal["bucket"],
+        "assumptions": parsed.assumptions,
+    }
+
+    with SessionLocal() as db:
+        db.query(BidProject).filter(BidProject.id == bid_id).update(
+            {"bid_estimates_json": estimates}
+        )
+        db.commit()
+
+    record_latency(bid_id, "phase_6", "estimation_node", (time.monotonic() - t0) * 1000)
+    ps = dict(state.get("phase_status") or {})
+    ps["phase_6"] = "complete"
+    return {"phase_status": ps, "bid_estimates": estimates}
+
+
+class _WBSTaskSchema(BaseModel):
+    title: str
+    description: str
+    estimated_points: int = Field(ge=1, le=13, default=3)
+    estimated_hours: float = Field(gt=0, default=8.0)
+    labels: list[str] = Field(default_factory=list)
+    assignees: list[str] = Field(default_factory=list)
+
+
+class _WBSEpicSchema(BaseModel):
+    title: str
+    description: str
+    tasks: list[_WBSTaskSchema] = Field(min_length=1, max_length=12)
+
+
+class _WBSOutput(BaseModel):
+    epics: list[_WBSEpicSchema] = Field(min_length=1, max_length=10)
+
+
+@with_retry()
+async def _phase_7_epics_node(state: BidState) -> dict[str, Any]:
+    """Phase 7: Generate structured WBS Epics & Tasks and persist to wbs_epics/wbs_tasks."""
+    from app.models.enums import BidPhase, SyncStatus
+    from app.models.wbs import WorkBreakdownEpic, WorkBreakdownTask
+
+    _require_phase_complete(state, 7)
+    t0 = time.monotonic()
+    bid_id = int(state["bid_project_id"])
+    enforce_cost_budget(bid_id)
+
+    deliverables = state.get("deliverables") or []
+    estimates = state.get("bid_estimates") or {}
+    staffing = state.get("staffing") or {}
+
+    prompt = (
+        "You are an Agile Delivery Lead. Break these deliverables and calibrated estimates "
+        "into concrete WBS Epics and Tasks ready for GitHub Milestones & Issues.\n"
+        "Assign tasks to matching team `github_handle`s where appropriate, include domain labels "
+        "(e.g. 'backend', 'frontend', 'infra', 'security'), and keep task points in Fibonacci 1-13.\n\n"
+        f"Deliverables: {deliverables}\n\n"
+        f"Calibrated Estimates: {estimates.get('workstreams') or []}\n\n"
+        f"Staffed Team: {staffing.get('members') or []}"
+    )
+
+    parsed = await invoke_structured(
+        get_llm(),
+        _WBSOutput,
+        [HumanMessage(content=prompt)],
+        bid_project_id=bid_id,
+        phase="phase_7",
+        model_name=settings.main_llm_model,
+    )
+
+    epics_out: list[dict] = []
+    with SessionLocal() as db:
+        # Clear prior generated WBS items cleanly (ORM delete triggers cascade on tasks)
+        for old in db.query(WorkBreakdownEpic).filter(WorkBreakdownEpic.bid_project_id == bid_id).all():
+            db.delete(old)
+        db.flush()
+
+        for ep in parsed.epics:
+            ep_pts = sum(t.estimated_points for t in ep.tasks)
+            ep_hrs = round(sum(t.estimated_hours for t in ep.tasks), 1)
+            epic_row = WorkBreakdownEpic(
+                bid_project_id=bid_id,
+                title=ep.title,
+                description=ep.description,
+                estimated_points=ep_pts,
+                estimated_hours=ep_hrs,
+                sync_status=SyncStatus.pending,
+            )
+            db.add(epic_row)
+            db.flush()
+
+            task_dicts: list[dict] = []
+            for t in ep.tasks:
+                task_row = WorkBreakdownTask(
+                    epic_id=epic_row.id,
+                    title=t.title,
+                    description=t.description,
+                    estimated_points=t.estimated_points,
+                    estimated_hours=t.estimated_hours,
+                    labels=t.labels,
+                    assignees=t.assignees,
+                    sync_status=SyncStatus.pending,
+                )
+                db.add(task_row)
+                db.flush()
+                task_dicts.append(
+                    {
+                        "id": task_row.id,
+                        "title": task_row.title,
+                        "description": task_row.description,
+                        "estimated_points": task_row.estimated_points,
+                        "estimated_hours": task_row.estimated_hours,
+                        "labels": task_row.labels,
+                        "assignees": task_row.assignees,
+                    }
+                )
+
+            epics_out.append(
+                {
+                    "id": epic_row.id,
+                    "title": epic_row.title,
+                    "description": epic_row.description,
+                    "estimated_points": epic_row.estimated_points,
+                    "estimated_hours": epic_row.estimated_hours,
+                    "tasks": task_dicts,
+                }
+            )
+
+        db.query(BidProject).filter(BidProject.id == bid_id).update({"phase": BidPhase.wbs_sync})
+        db.commit()
+
+    record_latency(bid_id, "phase_7", "epics_node", (time.monotonic() - t0) * 1000)
+    ps = dict(state.get("phase_status") or {})
+    ps["phase_7"] = "complete"
+    return {"phase_status": ps, "epics": epics_out}
+
+
+# ---------------------------------------------------------------------------
+# Graph Assembly & AsyncSqliteSaver Checkpointer
+# ---------------------------------------------------------------------------
+
+_workflow_instance = None
+_aiosqlite_conn = None
+
+
+def _compile_graph(checkpointer):
+    """Assemble Phases 3-7 into a human-in-the-loop LangGraph state machine."""
+    workflow = StateGraph(BidState)
+
+    workflow.add_node("phase_3_deliverables", _phase_3_deliverables_node)
+    workflow.add_node("phase_4_architecture", _phase_4_architecture_node)
+    workflow.add_node("phase_5_staffing",     _phase_5_staffing_node)
+    workflow.add_node("phase_6_estimation",   _phase_6_estimation_node)
+    workflow.add_node("phase_7_epics",        _phase_7_epics_node)
+
+    workflow.set_entry_point("phase_3_deliverables")
+    workflow.add_edge("phase_3_deliverables", "phase_4_architecture")
+    workflow.add_edge("phase_4_architecture", "phase_5_staffing")
+    workflow.add_edge("phase_5_staffing",     "phase_6_estimation")
+    workflow.add_edge("phase_6_estimation",   "phase_7_epics")
+    workflow.add_edge("phase_7_epics",        END)
+
+    return workflow.compile(
+        checkpointer=checkpointer,
+        interrupt_after=[
+            "phase_3_deliverables",
+            "phase_4_architecture",
+            "phase_5_staffing",
+            "phase_6_estimation",
+        ],
+    )
+
+
+async def get_workflow():
+    """Return the compiled LangGraph singleton backed by AsyncSqliteSaver (WAL mode)."""
+    global _workflow_instance, _aiosqlite_conn
+    if _workflow_instance is None:
+        import aiosqlite
+
+        parent = os.path.dirname(os.path.abspath(settings.bid_state_db_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        _aiosqlite_conn = await aiosqlite.connect(settings.bid_state_db_path)
+        await _aiosqlite_conn.execute("PRAGMA journal_mode=WAL")
+        checkpointer = AsyncSqliteSaver(_aiosqlite_conn)
+        _workflow_instance = _compile_graph(checkpointer)
+    return _workflow_instance
+
+
+async def run_phase(
+    bid_project_id: int | str,
+    state_update: dict | None = None,
+) -> dict[str, Any]:
+    """Run or resume the next LangGraph phase for a bid project.
+
+    - First call: initializes BidState and runs Phase 3 (Deliverables).
+    - Subsequent calls: resumes from the last `interrupt_after` checkpoint in bid_state.db.
+    """
+    wf = await get_workflow()
+    pid_str = str(bid_project_id)
+    config: dict = {"configurable": {"thread_id": pid_str}}
+
+    existing = await wf.aget_state(config)
+    existing_vals = existing.values or {}
+    existing_ps = dict(existing_vals.get("phase_status") or {})
+
+    # Phases 1-2 run prior to this graph; ensure their completion is recorded
+    safe_ps = {"phase_1": "complete", "phase_2": "complete", **existing_ps}
+    if state_update and "phase_status" in state_update:
+        safe_ps.update(state_update["phase_status"])
+
+    if existing_vals and existing.next:
+        # Graph is paused at an interrupt_after gate — merge edits & resume in-place
+        merged = dict(state_update or {})
+        merged["phase_status"] = safe_ps
+        await wf.aupdate_state(config, merged)
+        return await wf.ainvoke(None, config=config)
+
+    # Fresh start at Phase 3
+    initial_state: BidState = {
+        "bid_project_id": pid_str,
+        "deliverables": [],
+        "architecture": {},
+        "staffing": {},
+        "bid_estimates": {},
+        "epics": [],
+        "phase_status": safe_ps,
+        **(state_update or {}),
+    }
+    initial_state["phase_status"] = safe_ps
+    return await wf.ainvoke(initial_state, config=config)
