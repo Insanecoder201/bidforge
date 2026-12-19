@@ -1,0 +1,24 @@
+Name : Rabi das
+Company : Noida CA
+Phone : +91 7857388483
+Email : rabi.das@noidaca.example.com
+
+Project Requirements: Warehouse Inventory Portal v3
+
+1. Overview
+A cloud-based inventory portal for tracking stock levels, purchase orders, and supplier SLAs across 12 distribution centers.
+
+2. Performance & SLA Requirements
+- API response time: <= 200 ms at P95 under 500 concurrent users.
+- System uptime: 99.9% measured monthly.
+- Database query timeout: 5 seconds maximum.
+
+3. Security & Compliance Requirements
+- Authentication: OAuth 2.0 with JWT tokens (8-hour expiry).
+- Data encrypted at rest using AES-256 and in transit using TLS 1.3.
+
+4. Backup & Disaster Recovery
+- Automated daily backups with RPO <= 1 hour and RTO <= 4 hours.
+
+5. Acceptance Criteria & Timeline
+- UAT sign-off required by client QA lead prior to Q3 go-live milestone.

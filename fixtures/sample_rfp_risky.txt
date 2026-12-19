@@ -1,0 +1,14 @@
+Project Requirements: Customer Loyalty Portal
+
+1. Overview
+A customer-facing web portal for loyalty points and order tracking.
+
+2. Performance Requirements
+- The system should be fast enough for end users.
+- Performance should be good under normal conditions.
+
+3. Security & Reliability
+- Security will be handled properly by the vendor.
+- Backups should be performed regularly.
+- Target launch date: TBD.
+- Penetration testing vendor: [INSERT VENDOR].
