@@ -66,21 +66,38 @@ def _sync_single_task(
     if task.estimated_points and not any(l.startswith("points:") for l in labels):
         labels.append(f"points:{task.estimated_points}")
 
+    assignees = list(task.assignees or [])
+    assignee_note = f"\n**Suggested Assignee:** {', '.join(assignees)}" if assignees else ""
     body = (
         f"{task.description or ''}\n\n"
         f"**Estimated Effort:** {task.estimated_hours or 0} hrs "
-        f"({task.estimated_points or 0} pts)"
+        f"({task.estimated_points or 0} pts){assignee_note}"
     ).strip()
 
     try:
-        created = create_github_issue(
-            repo=repo,
-            title=task.title,
-            body=body,
-            milestone_number=milestone_number,
-            labels=labels or ["task"],
-            assignees=list(task.assignees or []),
-        )
+        try:
+            created = create_github_issue(
+                repo=repo,
+                title=task.title,
+                body=body,
+                milestone_number=milestone_number,
+                labels=labels or ["task"],
+                assignees=assignees,
+            )
+        except Exception as exc:
+            # GitHub returns 422 if seeded/fictional assignees aren't repo collaborators;
+            # retry without assignees (they're preserved in the issue body).
+            if assignees and "422" in str(exc):
+                created = create_github_issue(
+                    repo=repo,
+                    title=task.title,
+                    body=body,
+                    milestone_number=milestone_number,
+                    labels=labels or ["task"],
+                    assignees=[],
+                )
+            else:
+                raise
         i_num = int(created["number"])
         task.tracker_type = "github"
         task.tracker_ref = f"#{i_num}"

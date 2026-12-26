@@ -239,11 +239,20 @@ async def _phase_4_architecture_node(state: BidState) -> dict[str, Any]:
     )
 
     deliverables = state.get("deliverables") or []
+    labels = {str(d.get("label", "")).strip().lower() for d in deliverables if d.get("label")}
+    needs_frontend = not labels or bool(labels & {"frontend", "design"})
+    needs_backend = not labels or bool(labels & {"backend", "data"})
+    needs_infra = not labels or bool(labels & {"infra", "devops", "qa", "backend"})
+
     prompt = (
         "You are a Solutions Architect. Call `get_approved_architectures` to inspect our "
-        "company-approved technologies, then recommend the best 4-layer stack "
-        "(frontend, backend, database, infra) with a concise rationale for these deliverables:\n\n"
-        f"{deliverables}"
+        "company-approved technologies, then recommend the best stack with a concise rationale "
+        "for these deliverables.\n"
+        f"Active deliverable labels: {sorted(labels)}.\n"
+        "IMPORTANT: Only populate layers needed by those deliverable labels. "
+        "Return an empty list [] for any unneeded layer (for example, if 'frontend'/'design' is "
+        "absent, return frontend=[]).\n\n"
+        f"Deliverables: {deliverables}"
     )
 
     agent_result = await agent.ainvoke({"messages": [HumanMessage(content=prompt)]})
@@ -251,6 +260,13 @@ async def _phase_4_architecture_node(state: BidState) -> dict[str, Any]:
 
     structured: _ArchitectureOut = agent_result["structured_response"]
     arch = structured.model_dump()
+    if not needs_frontend:
+        arch["frontend"] = []
+    if not needs_backend:
+        arch["backend"] = []
+        arch["database"] = []
+    if not needs_infra:
+        arch["infra"] = []
 
     with SessionLocal() as db:
         db.query(BidProject).filter(BidProject.id == bid_id).update(

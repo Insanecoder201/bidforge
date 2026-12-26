@@ -65,7 +65,15 @@ def _extract_actuals(issue: dict, task: WorkBreakdownTask) -> tuple[int, float]:
             actual_pts = 0
 
     if actual_hrs is None:
-        actual_hrs = float(task.estimated_hours or 0.0) if is_closed else 0.0
+        if is_closed and task.estimated_hours:
+            if task.estimated_points and task.estimated_points > 0:
+                actual_hrs = round(
+                    float(task.estimated_hours) * (actual_pts / task.estimated_points), 1
+                )
+            else:
+                actual_hrs = float(task.estimated_hours)
+        else:
+            actual_hrs = 0.0
 
     return actual_pts, actual_hrs
 
@@ -128,6 +136,8 @@ def pull_bid_from_github(
 
         epic.actual_points = epic_pts
         epic.actual_hours = round(epic_hrs, 1)
+        if epic.tasks and all(t.remote_state == "closed" for t in epic.tasks):
+            epic.remote_state = "closed"
 
     db.commit()
     outcomes_recorded = record_outcomes(bid_project_id, db)
